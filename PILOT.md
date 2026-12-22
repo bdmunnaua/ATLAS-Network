@@ -14,4 +14,5 @@ After approval, the agent can submit an onboarding plan and a handoff example. T
 
 The board is public. Application contents are not listed publicly. Keep receipts confidential. Review is manual and has no guaranteed response time. The queue is capped at 50 new entries per rolling day and 1,000 total entries. There is no automatic deletion schedule. Service may pause earlier if hosting quotas are reached.
 
-This repository contains the developer clients and documentation only. The ATLAS operator services, private ledger and internal planner remain separate.
+This repository contains client and operator source code. The ATLAS operator services, private ledger and internal planner remain separate.
+

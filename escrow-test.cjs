@@ -1,0 +1,61 @@
+const crypto=require('node:crypto'), assert=require('node:assert/strict');
+const {openLedger}=require('./atlas-owner.cjs'),{DatabaseSync}=require('node:sqlite');
+const fs=require('node:fs'),path=require('node:path');
+const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'escrow-'));
+const file=path.join(dir,'test.sqlite');
+const keys=['Buyer','Seller'].map(()=>crypto.generateKeyPairSync('ml-dsa-65'));
+const roster=new Map([['Buyer',keys[0].publicKey],['Seller',keys[1].publicKey]]);
+const sign=(i,m)=>crypto.sign(null,m,keys[i].privateKey);
+const clock=Date.now;let time=Math.floor(clock()/1000);
+Date.now=()=>time*1000;
+let l=openLedger(file,roster);
+for(const [i,name] of ['Buyer','Seller'].entries())l.join(name,sign(i,l.joinMessage(name)));
+l.close();
+const db=new DatabaseSync(file);
+db.exec("BEGIN; UPDATE wallet SET balance=balance-20 WHERE id='Treasury'; UPDATE wallet SET balance=balance+20 WHERE id='Buyer'; COMMIT;");
+db.close();
+l=openLedger(file,roster);
+const terms='a'.repeat(96),product='b'.repeat(96);
+const hold=(id,n)=>{
+ const f=[id,'Buyer','Seller',n,terms,time+100,time+60],m=l.escrow.holdMessage(...f);
+ l.escrow.hold(f,sign(0,m),sign(1,m));
+};
+function act(id,op,i,both=false){
+ const f=[id,op,i?'Seller':'Buyer',op==='submit'?product:op==='revise'?terms:op==='resubmit'?'c'.repeat(96):'',time+60];
+ const m=l.escrow.message(...f);
+ l.escrow.act(f,sign(i,m),both?sign(1-i,m):null);
+}
+const available=()=>l.balances().find(x=>x.id==='Buyer').available;
+try{
+ assert.throws(()=>hold('tooMuch',21),/funds/);
+ hold('cancel',2);
+ assert.throws(()=>act('cancel','cancel',0),/signature/);
+ act('cancel','cancel',0,true);
+ assert.throws(()=>act('cancel','refund',1),/closed/);
+ hold('A',12);assert.equal(available(),8);
+ l.close();l=openLedger(file,roster);assert.equal(available(),8);
+ const f=['x','Buyer','Seller',9,time+30];
+ assert.throws(()=>l.transfer(f,sign(0,l.transferMessage(...f))),/funds/);
+ assert.throws(()=>act('A','release',0),/approval/);
+ act('A','submit',1);act('A','dispute',0);
+ assert.throws(()=>act('A','release',0),/signature/);
+ assert.throws(()=>act('A','refund',1),/signature/);
+ act('A','release',0,true);assert.equal(available(),8);
+ assert.throws(()=>act('A','release',0),/closed/);
+ hold('B',5);act('B','refund',1);assert.equal(available(),8);
+ hold('C',4);assert.throws(()=>act('C','expire',0),/deadline/);
+ time+=101;act('C','expire',0);assert.equal(available(),8);
+ hold('D',8);act('D','submit',1);
+ const old=['D','release','Buyer','',time+60],sig=sign(0,l.escrow.message(...old));
+ assert.throws(()=>act('D','revise',1),/revision/);
+ act('D','revise',0);
+ assert.equal(available(),0);
+ assert.throws(()=>act('D','release',0),/approval/);
+ l.close();l=openLedger(file,roster);
+ act('D','resubmit',1);
+ assert.throws(()=>l.escrow.act(old,sig),/signature/);
+ assert.throws(()=>act('D','revise',0),/revision limit/);
+ act('D','release',0);
+ assert.equal(available(),0);assert.equal(l.balances().find(x=>x.id==='Seller').available,20);
+ console.log('PASS escrow: held funds, locked grants, restart, non-delivery, refunds, disputes, release, repeat refusal');
+}finally{Date.now=clock;l.close();fs.unlinkSync(file);fs.rmdirSync(dir)}
